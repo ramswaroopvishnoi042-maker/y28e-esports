@@ -10,7 +10,7 @@ jobs:
   build:
     name: Build debug APK
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 60
 
     steps:
       - name: Check out repository
@@ -22,21 +22,30 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      # v4 uses the current Android command-line tools (22.0).
+      # It also accepts the Android SDK licenses, so do not run sdkmanager --licenses again.
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          cmdline-tools-version: 15859902
+          packages: 'platform-tools'
+          accept-android-sdk-licenses: 'yes'
+          log-accepted-android-sdk-licenses: 'false'
 
-      - name: Accept Android SDK licenses and install API 37
+      - name: Install project SDK packages
+        shell: bash
         run: |
-          yes | sdkmanager --licenses >/dev/null
+          set -euo pipefail
           sdkmanager --install "platforms;android-37" "build-tools;36.0.0"
 
       - name: Prepare project (source folder or uploaded ZIP)
         shell: bash
         run: |
+          set -euo pipefail
           if [ -f "$GITHUB_WORKSPACE/gradlew" ]; then
             project_dir="$GITHUB_WORKSPACE"
           else
-            archive="$(find "$GITHUB_WORKSPACE" -maxdepth 1 -type f -name '*.zip' -print -quit)"
+            archive="$(find "$GITHUB_WORKSPACE" -maxdepth 1 -type f -iname '*.zip' -print -quit)"
             if [ -z "$archive" ]; then
               echo "No Gradle project or ZIP archive found in repository root."
               exit 1
@@ -45,30 +54,38 @@ jobs:
             mkdir -p "$project_dir"
             unzip -q "$archive" -d "$project_dir"
           fi
+
           if [ ! -f "$project_dir/gradlew" ]; then
-            echo "The ZIP does not contain gradlew at its root."
+            echo "The ZIP does not contain gradlew at the project root."
+            echo "ZIP contents (first 80 entries):"
+            find "$project_dir" -maxdepth 3 -type f | head -80
             exit 1
           fi
+
+          chmod +x "$project_dir/gradlew"
           echo "PROJECT_DIR=$project_dir" >> "$GITHUB_ENV"
 
       - name: Build installable debug APK
+        shell: bash
         run: |
+          set -euo pipefail
           cd "$PROJECT_DIR"
-          chmod +x gradlew
           ./gradlew --no-daemon --stacktrace :app:assembleDebug
 
       - name: Run unit tests
         continue-on-error: true
+        shell: bash
         run: |
           cd "$PROJECT_DIR"
           ./gradlew --no-daemon :app:testDebugUnitTest
 
       - name: Copy APK into workflow workspace
         if: always()
+        shell: bash
         run: |
-          apk="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
-          if [ -f "$apk" ]; then
-            cp "$apk" "$GITHUB_WORKSPACE/app-debug.apk"
+          if [ -n "${PROJECT_DIR:-}" ] && [ -f "$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk" ]; then
+            cp "$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk" "$GITHUB_WORKSPACE/app-debug.apk"
+            echo "APK copied to app-debug.apk"
           else
             echo "APK was not generated; check the Build step logs."
           fi
